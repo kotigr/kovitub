@@ -20,10 +20,8 @@ jobs:
 
       - name: Set up Android SDK, NDK and CMake
         uses: android-actions/setup-android@v3
-        with:
-          packages: |
-            ndk;27.0.12077973
-            cmake;3.22.1
+      - name: Install Android NDK and CMake
+        run: yes | sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"
 
       - name: Fetch pinned ByeDPI native dependencies
         shell: bash
