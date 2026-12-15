@@ -128,13 +128,15 @@ class TlsSplitSocksServer(
             output.write(byteArrayOf(5, 0, 0, 1) + address + portBytes)
             output.flush()
             relay.soTimeout = 1000
+            val controlOpen = AtomicBoolean(true)
+            Thread({
+                try { while (controlInput.read() >= 0) { } } catch (_: Exception) { }
+                controlOpen.set(false)
+            }, "kovitub-socks-control").apply { isDaemon = true; start() }
             val buffer = ByteArray(65507)
-            while (running.get() && !control.isClosed) {
+            while (running.get() && controlOpen.get() && !control.isClosed) {
                 val packet = DatagramPacket(buffer, buffer.size)
-                try { relay.receive(packet) } catch (_: java.net.SocketTimeoutException) {
-                    if (controlInput.available() > 0 && controlInput.read() < 0) break
-                    continue
-                }
+                try { relay.receive(packet) } catch (_: java.net.SocketTimeoutException) { continue }
                 val data = packet.data.copyOfRange(packet.offset, packet.offset + packet.length)
                 val clientAddress = packet.address
                 val clientPort = packet.port
