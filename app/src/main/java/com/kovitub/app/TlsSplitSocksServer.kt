@@ -80,7 +80,7 @@ class TlsSplitSocksServer(
                 readAddress(input, request[3].toInt() and 0xff)
                 val ignoredPort = ByteArray(2)
                 readFully(input, ignoredPort)
-                handleUdpAssociate(client, output)
+                handleUdpAssociate(client, input, output)
                 return
             }
             if (command != 1) { reply(output, 7); return }
@@ -118,7 +118,7 @@ class TlsSplitSocksServer(
     }
 
 
-    private fun handleUdpAssociate(control: Socket, output: BufferedOutputStream) {
+    private fun handleUdpAssociate(control: Socket, controlInput: InputStream, output: BufferedOutputStream) {
         val relay = DatagramSocket(null)
         try {
             relay.reuseAddress = true
@@ -127,10 +127,14 @@ class TlsSplitSocksServer(
             val portBytes = byteArrayOf((relay.localPort ushr 8).toByte(), relay.localPort.toByte())
             output.write(byteArrayOf(5, 0, 0, 1) + address + portBytes)
             output.flush()
+            relay.soTimeout = 1000
             val buffer = ByteArray(65507)
             while (running.get() && !control.isClosed) {
                 val packet = DatagramPacket(buffer, buffer.size)
-                relay.receive(packet)
+                try { relay.receive(packet) } catch (_: java.net.SocketTimeoutException) {
+                    if (controlInput.available() > 0 && controlInput.read() < 0) break
+                    continue
+                }
                 val data = packet.data.copyOfRange(packet.offset, packet.offset + packet.length)
                 val clientAddress = packet.address
                 val clientPort = packet.port
