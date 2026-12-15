@@ -1,30 +1,46 @@
 name: Android APK
-
 on:
   push:
     branches: [main]
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout kovitub
         uses: actions/checkout@v4
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Set up Android SDK, NDK and CMake
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "ndk;27.0.12077973 cmake;3.22.1"
+
+      - name: Fetch pinned ByeDPI native dependencies
+        shell: bash
+        run: |
+          git clone https://github.com/dovecoteescapee/ByeDPIAndroid.git "$RUNNER_TEMP/ByeDPIAndroid"
+          git -C "$RUNNER_TEMP/ByeDPIAndroid" checkout 5e1b5b4
+          git -C "$RUNNER_TEMP/ByeDPIAndroid" submodule update --init --recursive
+          mkdir -p app/src/main/cpp/byedpi app/src/main/jni/hev-socks5-tunnel
+          cp -a "$RUNNER_TEMP/ByeDPIAndroid/app/src/main/cpp/byedpi/." app/src/main/cpp/byedpi/
+          cp -a "$RUNNER_TEMP/ByeDPIAndroid/app/src/main/jni/hev-socks5-tunnel/." app/src/main/jni/hev-socks5-tunnel/
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+
       - name: Build debug APK
         run: gradle --no-daemon assembleDebug
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
