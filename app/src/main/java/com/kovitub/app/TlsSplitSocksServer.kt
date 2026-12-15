@@ -24,7 +24,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class TlsSplitSocksServer(
     private val protectSocket: (Socket) -> Boolean,
     private val protectDatagram: (DatagramSocket) -> Boolean,
-    private val port: Int = 1080
+    private val port: Int = 1080,
+    private val blockQuic: Boolean = true
 ) {
     private val running = AtomicBoolean(false)
     @Volatile private var tcpServer: ServerSocket? = null
@@ -171,6 +172,9 @@ class TlsSplitSocksServer(
             }
             val remotePort = ((packet[p].toInt() and 255) shl 8) or (packet[p + 1].toInt() and 255)
             p += 2
+            // The current userspace relay cannot apply Zapret2 QUIC desync.
+            // Drop UDP/443 so YouTube can fall back to TCP/TLS instead.
+            if (blockQuic && remotePort == 443) return
             val payload = packet.copyOfRange(p, packet.size)
             val upstream = DatagramSocket()
             try {
@@ -225,11 +229,14 @@ class TlsSplitSocksServer(
 
     private fun sendFragmentedClientHello(remote: Socket, record: ByteArray) {
         val split = findSniSplit(record)
-        val out = BufferedOutputStream(remote.getOutputStream())
+        // Use the unbuffered socket stream with TCP_NODELAY. This asks the OS
+        // to send the two pieces separately; it is still a best-effort stream
+        // split, not Zapret2 raw-packet desynchronization.
+        val out = remote.getOutputStream()
         if (split in 1 until record.size) {
             out.write(record, 0, split)
             out.flush()
-            Thread.sleep(8)
+            Thread.sleep(12)
             out.write(record, split, record.size - split)
         } else {
             out.write(record)
