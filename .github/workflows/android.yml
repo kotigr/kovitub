@@ -18,10 +18,14 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK, NDK and CMake
-        uses: android-actions/setup-android@v3
       - name: Install Android NDK and CMake
-        run: yes | sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort | tail -n 1)"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          yes | "$SDKMANAGER" "ndk;27.0.12077973" "cmake;3.22.1"
 
       - name: Fetch pinned ByeDPI native dependencies
         shell: bash
