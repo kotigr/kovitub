@@ -27,7 +27,7 @@ jobs:
         shell: bash
         run: |
           git clone https://github.com/dovecoteescapee/ByeDPIAndroid.git "$RUNNER_TEMP/ByeDPIAndroid"
-          git -C "$RUNNER_TEMP/ByeDPIAndroid" checkout 5e1b5b4
+          git -C "$RUNNER_TEMP/ByeDPIAndroid" checkout 43db0955de687d43f9473374dc7c5548eaa55359
           git -C "$RUNNER_TEMP/ByeDPIAndroid" submodule update --init --recursive
           mkdir -p app/src/main/cpp/byedpi app/src/main/jni/hev-socks5-tunnel
           cp -a "$RUNNER_TEMP/ByeDPIAndroid/app/src/main/cpp/byedpi/." app/src/main/cpp/byedpi/
