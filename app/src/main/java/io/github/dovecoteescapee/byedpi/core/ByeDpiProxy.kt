@@ -7,14 +7,15 @@ class ByeDpiProxy {
 
     private var fd: Int = -1
 
-    fun startProxy(): Int {
+    fun createLocalSocket(): Int {
         val socket = jniCreateSocketWithCommandLine(
             arrayOf("ciadpi", "-i", "127.0.0.1", "-p", "1080", "-d", "1", "-K", "t")
         )
-        if (socket < 0) return -1
-        fd = socket
-        return jniStartProxy(socket)
+        if (socket >= 0) fd = socket
+        return socket
     }
+
+    fun runProxy(socket: Int): Int = jniStartProxy(socket)
 
     fun stopProxy(): Int {
         val current = fd
