@@ -9,7 +9,6 @@ import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import io.github.dovecoteescapee.byedpi.core.ByeDpiProxy
 import io.github.dovecoteescapee.byedpi.core.TProxyService
 import java.io.File
 
@@ -24,10 +23,10 @@ class VpnTunnelService : VpnService() {
     }
 
     private var tunnel: ParcelFileDescriptor? = null
-    private var proxy: ByeDpiProxy? = null
-    private var proxyThread: Thread? = null
+    private var socksServer: TlsSplitSocksServer? = null
+    private var tunnelThread: Thread? = null
     private var configFile: File? = null
-    private var tunnelStarted = false
+    @Volatile private var tunnelStarted = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -43,24 +42,17 @@ class VpnTunnelService : VpnService() {
             createNotificationChannel()
             val notification = buildNotification("Подключаем YouTube…")
             if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                )
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
 
-            val engine = ByeDpiProxy()
-            val nativeSocket = engine.createLocalSocket()
-            if (nativeSocket < 0) throw IllegalStateException("Не удалось запустить ByeDPI")
-
-            proxy = engine
-            proxyThread = Thread({ engine.runProxy(nativeSocket) }, "kovitub-bye-dpi").apply {
-                isDaemon = true
-                start()
-            }
+            val localSocks = TlsSplitSocksServer(
+                protectSocket = { socket -> protect(socket) },
+                protectDatagram = { datagram -> protect(datagram) }
+            )
+            localSocks.start()
+            socksServer = localSocks
 
             val builder = Builder()
                 .setSession("kovitub — YouTube")
@@ -69,8 +61,7 @@ class VpnTunnelService : VpnService() {
                 .addAddress("fd00::1", 128)
                 .addRoute("::", 0)
                 .addDnsServer("1.1.1.1")
-
-            builder.addAllowedApplication(YOUTUBE_PACKAGE)
+                .addAllowedApplication(YOUTUBE_PACKAGE)
 
             val established = builder.establish()
                 ?: throw IllegalStateException("Android не разрешил создать VPN")
@@ -89,11 +80,30 @@ class VpnTunnelService : VpnService() {
                 writeText(config)
             }
 
-            TProxyService.TProxyStartService(configFile!!.absolutePath, established.fd)
             tunnelStarted = true
+            tunnelThread = Thread({
+                try {
+                    TProxyService.TProxyStartService(configFile!!.absolutePath, established.fd)
+                    if (tunnelStarted) {
+                        tunnelStarted = false
+                        updateState(false)
+                        updateNotification("Туннель неожиданно остановился")
+                    }
+                } catch (error: Throwable) {
+                    if (tunnelStarted) {
+                        tunnelStarted = false
+                        updateState(false)
+                        updateNotification("Ошибка запуска сетевого туннеля")
+                    }
+                }
+            }, "kovitub-tun2socks").apply {
+                isDaemon = true
+                start()
+            }
+
             updateState(true)
-            updateNotification("YouTube защищён VPN-маршрутом")
-        } catch (error: Exception) {
+            updateNotification("TLS-разделение включено для YouTube")
+        } catch (error: Throwable) {
             stopTunnel()
             updateState(false)
             updateNotification("Не удалось подключиться")
@@ -101,27 +111,22 @@ class VpnTunnelService : VpnService() {
     }
 
     private fun stopTunnel() {
-        try {
-            TProxyService.TProxyStopService()
-        } catch (_: UnsatisfiedLinkError) {
-        } catch (_: Exception) {
+        tunnelStarted = false
+        try { TProxyService.TProxyStopService() } catch (_: Throwable) {}
+        try { tunnelThread?.join(1200) } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
         }
+        tunnelThread = null
+
+        try { socksServer?.stop() } catch (_: Exception) {}
+        socksServer = null
 
         try { tunnel?.close() } catch (_: Exception) {}
         tunnel = null
 
-        try { proxy?.stopProxy() } catch (_: Exception) {}
-        proxy = null
-
-        try { proxyThread?.join(1200) } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
-        proxyThread = null
-
         try { configFile?.delete() } catch (_: Exception) {}
         configFile = null
 
-        tunnelStarted = false
         updateState(false)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -133,7 +138,7 @@ class VpnTunnelService : VpnService() {
     }
 
     override fun onDestroy() {
-        if (tunnelStarted || tunnel != null) stopTunnel()
+        if (tunnelStarted || tunnel != null || socksServer != null) stopTunnel()
         super.onDestroy()
     }
 
@@ -179,7 +184,6 @@ class VpnTunnelService : VpnService() {
     }
 
     private fun updateNotification(message: String) {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, buildNotification(message))
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(message))
     }
 }
