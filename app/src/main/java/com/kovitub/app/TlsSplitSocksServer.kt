@@ -74,10 +74,16 @@ class TlsSplitSocksServer(
 
             val request = ByteArray(4)
             readFully(input, request)
-            if (request[0].toInt() != 5 || request[1].toInt() != 1) {
-                reply(output, 7)
+            if (request[0].toInt() != 5) { reply(output, 1); return }
+            val command = request[1].toInt() and 255
+            if (command == 3) {
+                readAddress(input, request[3].toInt() and 0xff)
+                val ignoredPort = ByteArray(2)
+                readFully(input, ignoredPort)
+                handleUdpAssociate(client, output)
                 return
             }
+            if (command != 1) { reply(output, 7); return }
             val host = readAddress(input, request[3].toInt() and 0xff) ?: run {
                 reply(output, 8); return
             }
@@ -108,6 +114,76 @@ class TlsSplitSocksServer(
         } catch (_: Exception) {
         } finally {
             try { client.close() } catch (_: Exception) {}
+        }
+    }
+
+
+    private fun handleUdpAssociate(control: Socket, output: BufferedOutputStream) {
+        val relay = DatagramSocket(null)
+        try {
+            relay.reuseAddress = true
+            relay.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0))
+            val address = InetAddress.getByName("127.0.0.1").address
+            val portBytes = byteArrayOf((relay.localPort ushr 8).toByte(), relay.localPort.toByte())
+            output.write(byteArrayOf(5, 0, 0, 1) + address + portBytes)
+            output.flush()
+            val buffer = ByteArray(65507)
+            while (running.get() && !control.isClosed) {
+                val packet = DatagramPacket(buffer, buffer.size)
+                relay.receive(packet)
+                val data = packet.data.copyOfRange(packet.offset, packet.offset + packet.length)
+                val clientAddress = packet.address
+                val clientPort = packet.port
+                Thread({
+                    try { forwardUdpDatagram(relay, data, clientAddress, clientPort) } catch (_: Exception) {}
+                }, "kovitub-socks-udp").apply { isDaemon = true; start() }
+            }
+        } catch (_: Exception) {
+        } finally {
+            relay.close()
+        }
+    }
+
+    private fun forwardUdpDatagram(
+        relay: DatagramSocket,
+        packet: ByteArray,
+        clientAddress: InetAddress,
+        clientPort: Int
+    ) {
+        if (packet.size < 10 || packet[0].toInt() != 0 || packet[1].toInt() != 0 || packet[2].toInt() != 0) return
+        try {
+            var p = 4
+            val host: InetAddress
+            when (packet[3].toInt() and 255) {
+                1 -> { host = InetAddress.getByAddress(packet.copyOfRange(p, p + 4)); p += 4 }
+                3 -> {
+                    val n = packet[p++].toInt() and 255
+                    host = InetAddress.getByName(String(packet, p, n, Charsets.US_ASCII)); p += n
+                }
+                4 -> { host = InetAddress.getByAddress(packet.copyOfRange(p, p + 16)); p += 16 }
+                else -> return
+            }
+            val remotePort = ((packet[p].toInt() and 255) shl 8) or (packet[p + 1].toInt() and 255)
+            p += 2
+            val payload = packet.copyOfRange(p, packet.size)
+            val upstream = DatagramSocket()
+            try {
+                if (!protectDatagram(upstream)) return
+                upstream.soTimeout = 1800
+                upstream.send(DatagramPacket(payload, payload.size, host, remotePort))
+                val response = ByteArray(65507)
+                val received = DatagramPacket(response, response.size)
+                upstream.receive(received)
+                val source = received.address.address
+                val sourcePort = byteArrayOf((received.port ushr 8).toByte(), received.port.toByte())
+                val atyp = if (source.size == 16) 4 else 1
+                val header = byteArrayOf(0, 0, 0, atyp.toByte()) + source + sourcePort
+                val replyPacket = header + received.data.copyOfRange(received.offset, received.offset + received.length)
+                relay.send(DatagramPacket(replyPacket, replyPacket.size, clientAddress, clientPort))
+            } finally {
+                upstream.close()
+            }
+        } catch (_: Exception) {
         }
     }
 
